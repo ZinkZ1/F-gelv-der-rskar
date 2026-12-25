@@ -1,6 +1,6 @@
 // Fågelväder Örskär: sparar appens egna filer så att den startar även utan nät.
 // Väderprognosen sparas av appen själv (senast hämtade visas om nätet saknas).
-const CACHE = 'orskar-v2';
+const CACHE = 'orskar-v3';
 const SHELL = ['./', './index.html', './strack.js', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', e => {

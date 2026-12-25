@@ -301,7 +301,66 @@ function seasonFor(date) {
 const nextSeason = date => { const m = +date.slice(5, 7); return m >= 7 && m <= 8 ? 'host' : 'var1'; };
 const nearestSeason = date => seasonFor(date) || ({ 7: 'var2', 8: 'host', 12: 'host', 1: 'var1', 2: 'var1' })[+date.slice(5, 7)];
 
-function scoreDay(W, date, key) { return key === 'host' ? scoreHost(W, date) : scoreSpring(W, date, key); }
+function scoreRules(W, date, key) { return key === 'host' ? scoreHost(W, date) : scoreSpring(W, date, key); }
+
+/* ---------- Inlärning från dina sparade dagar ----------
+ * Varje dag får ett väderfingeravtryck: vind över sträckvägen de senaste tre dygnen och natten innan,
+ * vind och regn på Örskär, moln, klara dagar i rad, värmeinbrott och dimma. Ett nytt dygn jämförs med
+ * de sparade dagarna från samma säsong. Liknar det dina bra dagar höjs betyget, liknar det dina dåliga
+ * sänks det. Som mest flyttas betyget halvvägs mot ditt omdöme.
+ */
+const FV = 1;                                  // version av fingeravtrycket
+const FW = [2, 2, 2, 2, 1, 1, 6, 4, 1, 1, 1, 1.5, 1, 0.5]; // vikt per egenskap
+const LEARN = { sigma: 0.9, maxShare: 0.5, k: 5, target: [5, 35, 70, 100] };
+
+function features(W, date, key) {
+ const up = pointsFor(key), all = ['orskar', ...up];
+ const uv = w => w ? [-w.speed * Math.sin(w.dir * Math.PI / 180) / 15, -w.speed * Math.cos(w.dir * Math.PI / 180) / 15] : [0, 0];
+ const w3 = wind(W, up, addDays(date, -3), 0, 72, '850hPa'), wN = wind(W, up, date, -6, 6, '850hPa');
+ const wO = wind(W, ['orskar'], date, 0, 24, '10m'), wM = wind(W, ['orskar'], date, 6, 12, '10m');
+ const lg = x => Math.log1p(Math.max(0, x ?? 0)) / Math.log1p(5);
+ let clear = 0; while (clear < 3) { const x = dayCloud(W, all, addDays(date, -clear)); if (x != null && x < LIMITS.clearCloud) clear++; else break; }
+ const wr = warmRaw(W, all, date);
+ const upRain = mean(up.map(id => sum(series(W, id, 'precipitation', date, -6, 4))));
+ const f = [...uv(w3), ...uv(wN), ...uv(wO), (wM?.speed ?? 5) / 15,
+  lg(sum(series(W, 'orskar', 'precipitation', date, 0, 6))), lg(sum(series(W, 'orskar', 'precipitation', date, 6, 14))),
+  (dayCloud(W, all, date) ?? 50) / 100, clear / 3, clamp((wr.rise ?? 0) / 6, -1, 1), fog(W, date) / 7, lg(upRain)];
+ return f.map(x => Math.round(x * 1000) / 1000);
+}
+function similarity(a, b) {
+ let d = 0; for (let i = 0; i < FW.length; i++) d += FW[i] * ((a[i] ?? 0) - (b[i] ?? 0)) ** 2;
+ return Math.exp(-d / (2 * LEARN.sigma ** 2));
+}
+// Dagar att lära av: samma säsong, med fingeravtryck, inte samma datum som det som bedöms
+function learnFrom(key, exclude) {
+ if (typeof localStorage === 'undefined') return [];
+ return myDays().filter(d => d.season === key && d.fv === FV && Array.isArray(d.f) && d.date !== exclude);
+}
+function scoreDay(W, date, key, opt = {}) {
+ const res = scoreRules(W, date, key);
+ res.rule = res.score;
+ const days = opt.days || (opt.learn === false ? [] : learnFrom(key, opt.exclude));
+ if (!days.length) return res;
+ const f = features(W, date, key);
+ const near = days.map(d => ({ d, s: similarity(f, d.f) })).sort((a, b) => b.s - a.s).slice(0, LEARN.k).filter(x => x.s > 0.05);
+ if (!near.length) return res;
+ const sw = near.reduce((t, x) => t + x.s, 0);
+ // Ett bra omdöme kan bara höja betyget och ett dåligt bara sänka det
+ const tgt = r => { const T = LEARN.target[r]; return r >= 2 ? Math.max(T, res.score) : r === 0 ? Math.min(T, res.score) : T; };
+ const pred = near.reduce((t, x) => t + x.s * tgt(x.d.rating), 0) / sw;
+ const share = LEARN.maxShare * clamp(sw / 1.5);   // mer lika dagar = mer vikt
+ const score = Math.round(clamp(res.score * (1 - share) + pred * share, 0, 100));
+ const delta = score - res.score;
+ // Nämn den mest lika dagen som drar åt samma håll som ändringen
+ const top = near.find(x => delta > 0 ? tgt(x.d.rating) > res.score : tgt(x.d.rating) < res.score) || near[0];
+ if (Math.abs(delta) >= 1) {
+  res.notes.push({ neg: delta < 0, learn: true,
+   text: `Liknar din dag ${longDate(top.d.date)} (${RATINGS[top.d.rating]}), ${Math.round(top.s * 100)} % lika. ${delta > 0 ? '+' : '−'}${Math.abs(delta)} från dina dagar.` });
+ }
+ res.score = score;
+ res.learned = { delta, n: near.length };
+ return res;
+}
 
 function label(s) { return s >= 70 ? 'Mycket bra' : s >= 50 ? 'Bra' : s >= 30 ? 'Medel' : 'Dåligt'; }
 function color(s) { return s >= 70 ? '#2f7d4f' : s >= 50 ? '#6f8a2a' : s >= 30 ? '#9a7b22' : '#7d8a97'; }
@@ -340,7 +399,8 @@ function longDate(date) { const d = new Date(date + 'T12:00:00Z'); return `${DAY
 function dayCard(date, today, res, opt = {}) {
  const L = res.local, s = res.score;
  const good = res.parts.filter(p => p.s >= 0.6).sort((a, b) => b.w * b.s - a.w * a.s).slice(0, 2).map(p => p.label.toLowerCase());
- const summary = [good.length ? 'Bra: ' + good.join(', ') : '', res.notes.find(n => n.neg)?.text || ''].filter(Boolean).join(' · ');
+ const ln = res.notes.find(n => n.learn);
+ const summary = [good.length ? 'Bra: ' + good.join(', ') : '', res.notes.find(n => n.neg && !n.learn)?.text || '', ln ? '★ ' + ln.text.split('.')[0] : ''].filter(Boolean).join(' · ');
  return `<details class="fday${opt.mark ? ' mark' : ''}"${opt.open ? ' open' : ''}>
   <summary>
    <span class="fscore" style="background:${color(s)}" aria-label="Betyg ${s} av 100">${s}</span>
@@ -350,7 +410,7 @@ function dayCard(date, today, res, opt = {}) {
   </summary>
   <ul class="fparts">
    ${res.parts.map(p => `<li><span class="fbar"><i style="width:${Math.round(p.s * 100)}%"></i></span><b>${esc(p.label)}</b> <small>${Math.round(p.s * p.w)} av ${p.w}</small><br>${esc(p.text)}</li>`).join('')}
-   ${res.notes.map(n => `<li class="${n.neg ? 'neg' : 'pos'}">${n.neg ? '−' : '+'} ${esc(n.text)}</li>`).join('')}
+   ${res.notes.map(n => `<li class="${n.learn ? 'learn' : n.neg ? 'neg' : 'pos'}">${n.learn ? '★' : n.neg ? '−' : '+'} ${esc(n.text)}</li>`).join('')}
    <li class="fwx2">Örskär: vind kl 6–12 ${compass(L.wind?.dir)} ${fmt(L.wind?.speed)} m/s · regn kl 0–6 ${fmt(L.rainNight, 1)} mm, kl 6–18 ${fmt(L.rainDay, 1)} mm · max ${fmt(L.temp)} °C</li>
   </ul>
  </details>`;
@@ -384,6 +444,7 @@ async function render(el, force) {
    (off ? `<div class="notice">Det är utanför flyttsäsongen just nu. Prognosen visar reglerna för <b>${esc(S.name.toLowerCase())}</b> som förhandsvisning. Byt säsong i menyn för att se de andra reglerna.</div>` : '') +
    (stale ? `<div class="notice">Kunde inte hämta nytt väder. Visar det som hämtades kl ${time}.</div>` : '') +
    (dates.length ? dates.map(d => dayCard(d, today, scoreDay(W, d, key))).join('') : '<p class="empty">Ingen prognos hittades.</p>') +
+   (learnFrom(key).length ? `<p class="fnote">Betygen tar hänsyn till ${learnFrom(key).length} av dina sparade dagar för ${esc(S.short.toLowerCase())}.</p>` : '') +
    `<p class="fnote">Uppdaterad kl ${time}. Betyget bygger på tumregler och är ingen garanti. Tryck på en dag för att se varför den fick sitt betyg. Väderdata från <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo.com</a> (CC BY 4.0).</p>`;
  } catch (err) {
   el.innerHTML = head + `<div class="notice">Kunde inte hämta väder: ${esc(err.message || err)}</div>`;
@@ -449,7 +510,7 @@ async function renderTest(el, date) {
  try {
   const W = await getHistory(date);
   const key = testSeason(date, choice), S = SEASONS[key];
-  const res = scoreDay(W, date, key);
+  const res = scoreDay(W, date, key, { exclude: date });
   const near = [-3, -2, -1, 1, 2, 3].map(k => addDays(date, k)).filter(d => d <= yesterday && W.orskar && d in W.orskar.start);
   const saved = myDays().find(d => d.date === date);
   out.innerHTML =
@@ -464,12 +525,12 @@ async function renderTest(el, date) {
     </form>` +
    (near.length ? `<h3 class="th">Dagarna runt omkring</h3>` + [...near.filter(d => d < date), date, ...near.filter(d => d > date)].map(d => d === date
      ? `<div class="tnow">↑ ${esc(longDate(date))}: ${res.score}</div>`
-     : dayCard(d, '', scoreDay(W, d, key), { name: longDate(d) })).join('') : '');
+     : dayCard(d, '', scoreDay(W, d, key, { exclude: date }), { name: longDate(d) })).join('') : '');
   out.querySelector('#tSave').onsubmit = e => {
    e.preventDefault();
    const rating = +out.querySelector('input[name=tr]:checked').value;
    const days = myDays().filter(d => d.date !== date);
-   days.push({ date, rating, note: out.querySelector('#tNote').value.trim(), score: res.score, season: key });
+   days.push({ date, rating, note: out.querySelector('#tNote').value.trim(), score: res.score, season: key, f: features(W, date, key), fv: FV });
    saveDays(days); drawList(el);
    e.target.querySelector('b').textContent = 'Sparad! Du kan ändra omdömet när du vill.';
   };
@@ -478,8 +539,21 @@ async function renderTest(el, date) {
  }
 }
 
-function drawList(el) {
+let backfilling = false;
+async function backfill(el) {
+ if (backfilling) return; backfilling = true;
+ for (const d of myDays().filter(d => d.fv !== FV)) {
+  try {
+   const W = await getHistory(d.date);
+   const days = myDays(), x = days.find(y => y.date === d.date);
+   if (x) { x.f = features(W, x.date, x.season); x.fv = FV; saveDays(days); }
+  } catch { break; }
+ }
+ backfilling = false; drawList(el, true);
+}
+function drawList(el, noBackfill) {
  const box = el.querySelector('#tList'), days = myDays();
+ if (!noBackfill && days.some(d => d.fv !== FV)) backfill(el);
  if (!days.length) { box.innerHTML = '<p class="fnote">Dagar du sparar visas här, med ditt omdöme bredvid appens betyg. Det blir underlaget för att justera reglerna.</p>'; return; }
  const avg = RATINGS.map((r, i) => { const s = days.filter(d => d.rating === i).map(d => d.score); return s.length ? `${r}: ${Math.round(mean(s))} (${s.length} st)` : ''; }).filter(Boolean);
  box.innerHTML = `<h3 class="th">Mina dagar</h3>
@@ -489,11 +563,11 @@ function drawList(el) {
    <span class="tr" style="background:${RCOLOR[d.rating]}" title="Ditt omdöme">${RATINGS[d.rating]}</span>
    <span class="fscore sm" style="background:${color(d.score)}" title="Appens betyg">${d.score}</span>
    <button class="x" data-x="${esc(d.date)}" aria-label="Ta bort ${esc(d.date)}">×</button></li>`).join('')}</ul>
-  <p class="fnote">Mina dagar sparas bara i den här webbläsaren. Betyget är det appen gav när du sparade dagen.</p>`;
+  <p class="fnote">Appen lär sig av dagarna: när en kommande dag liknar vädret runt en av dina sparade dagar från samma säsong flyttas betyget mot ditt omdöme. Spara både bra och dåliga dagar. Mina dagar sparas bara i den här webbläsaren. Betyget i listan är det appen gav när du sparade dagen.</p>`;
  box.querySelectorAll('[data-d]').forEach(b => b.onclick = () => { renderTest(el, b.dataset.d); window.scrollTo({ top: 0 }); });
  box.querySelectorAll('[data-x]').forEach(b => b.onclick = () => { saveDays(myDays().filter(d => d.date !== b.dataset.x)); drawList(el); });
 }
 
-const api = { render, renderTest, getHistory, nearestSeason, scoreDay, prepare, seasonFor, dirScore, SEASONS, LIMITS, POINTS, apiUrl };
+const api = { features, similarity, render, renderTest, getHistory, nearestSeason, scoreDay, prepare, seasonFor, dirScore, SEASONS, LIMITS, POINTS, apiUrl };
 if (typeof module !== 'undefined') module.exports = api; else window.Strack = api;
 })();
