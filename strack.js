@@ -84,12 +84,16 @@ const addDays = (date, n) => { const d = new Date(date + 'T12:00:00Z'); d.setUTC
 const HOURLY = ['temperature_2m', 'precipitation', 'cloud_cover', 'cloud_cover_low', 'visibility', 'weather_code',
  'wind_speed_10m', 'wind_direction_10m', 'wind_speed_850hPa', 'wind_direction_850hPa', 'temperature_850hPa'];
 
-function apiUrl() {
- const p = new URLSearchParams({
-  latitude: POINTS.map(p => p.lat).join(','), longitude: POINTS.map(p => p.lon).join(','),
-  hourly: HOURLY.join(','), past_days: 6, forecast_days: 8, timezone: 'Europe/Stockholm', wind_speed_unit: 'ms',
- });
- return 'https://api.open-meteo.com/v1/forecast?' + p;
+const HOURLY_ARCHIVE = HOURLY.filter(v => !v.includes('hPa') && v !== 'visibility');
+const HISTORY_FROM = '2022-01-01';   // historiska prognoser med vind och temperatur på 1 500 m finns från ungefär 2022
+
+// Utan argument: aktuell prognos. Med start/end: väder för de dagarna i efterhand.
+function apiUrl(opt = {}) {
+ const base = { latitude: POINTS.map(p => p.lat).join(','), longitude: POINTS.map(p => p.lon).join(','), timezone: 'Europe/Stockholm', wind_speed_unit: 'ms' };
+ if (!opt.start) return 'https://api.open-meteo.com/v1/forecast?' + new URLSearchParams({ ...base, hourly: HOURLY.join(','), past_days: 6, forecast_days: 8 });
+ const range = { start_date: opt.start, end_date: opt.end };
+ if (opt.archive) return 'https://archive-api.open-meteo.com/v1/archive?' + new URLSearchParams({ ...base, ...range, hourly: HOURLY_ARCHIVE.join(',') });
+ return 'https://historical-forecast-api.open-meteo.com/v1/forecast?' + new URLSearchParams({ ...base, ...range, hourly: HOURLY.join(',') });
 }
 
 // Gör om Open-Meteos svar till en uppslagstabell per plats
@@ -119,9 +123,10 @@ function wind(W, ids, date, h0, h1, level) {
   const s = series(W, id, `wind_speed_${level}`, date, h0, h1), d = series(W, id, `wind_direction_${level}`, date, h0, h1);
   s.forEach((x, k) => { if (x == null || d[k] == null) return; const r = d[k] * Math.PI / 180; u += -x * Math.sin(r); vv += -x * Math.cos(r); n++; sp.push(x); });
  });
- if (!n) return null;
+ if (!n) return level === '850hPa' ? wind(W, ids, date, h0, h1, '10m') : null;
  return { speed: mean(sp), dir: (Math.atan2(-u, -vv) * 180 / Math.PI + 360) % 360 };
 }
+const has850 = W => (W.orskar?.h.wind_speed_850hPa || []).some(x => x != null);
 const pointsFor = s => POINTS.filter(p => p.s && p.s.includes(s)).map(p => p.id);
 
 /* ---------- Delbetyg som är gemensamma ---------- */
@@ -211,7 +216,7 @@ function warmRaw(W, ids, date) {
  const b = rise2 == null ? 0 : clamp((rise2 - 1) / 3);
  const old = [3, 4, 5].map(k => t850(W, ids, addDays(date, -k))).filter(x => x != null);
  const longRise = t0 != null && old.length ? t0 - Math.min(...old) : null;
- return { raw: 0.7 * a + 0.3 * b, rise, rise2, longRise };
+ return { raw: rise == null ? b : 0.7 * a + 0.3 * b, rise, rise2, longRise };
 }
 const dayCloud = (W, ids, date) => mean(ids.map(id => mean(series(W, id, 'cloud_cover', date, 6, 16))));
 
@@ -294,6 +299,7 @@ function seasonFor(date) {
 }
 // Utanför säsong visas närmaste kommande säsong som förhandsvisning
 const nextSeason = date => { const m = +date.slice(5, 7); return m >= 7 && m <= 8 ? 'host' : 'var1'; };
+const nearestSeason = date => seasonFor(date) || ({ 7: 'var2', 8: 'host', 12: 'host', 1: 'var1', 2: 'var1' })[+date.slice(5, 7)];
 
 function scoreDay(W, date, key) { return key === 'host' ? scoreHost(W, date) : scoreSpring(W, date, key); }
 
@@ -330,14 +336,15 @@ async function getData(force) {
  }
 }
 
-function dayCard(date, today, res) {
+function longDate(date) { const d = new Date(date + 'T12:00:00Z'); return `${DAYS[d.getUTCDay()]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`; }
+function dayCard(date, today, res, opt = {}) {
  const L = res.local, s = res.score;
  const good = res.parts.filter(p => p.s >= 0.6).sort((a, b) => b.w * b.s - a.w * a.s).slice(0, 2).map(p => p.label.toLowerCase());
  const summary = [good.length ? 'Bra: ' + good.join(', ') : '', res.notes.find(n => n.neg)?.text || ''].filter(Boolean).join(' · ');
- return `<details class="fday">
+ return `<details class="fday${opt.mark ? ' mark' : ''}"${opt.open ? ' open' : ''}>
   <summary>
    <span class="fscore" style="background:${color(s)}" aria-label="Betyg ${s} av 100">${s}</span>
-   <span class="fmain"><b>${esc(dayName(date, today))}</b> <span class="flab" style="color:${color(s)}">${label(s)}</span>
+   <span class="fmain"><b>${esc(opt.name || dayName(date, today))}</b> <span class="flab" style="color:${color(s)}">${label(s)}</span>
     <span class="fsum">${esc(summary || 'Inget som talar för sträck')}</span></span>
    <span class="fwx">${compass(L.wind?.dir)} ${fmt(L.wind?.speed)} m/s<br>${fmt(L.temp)}° · ${fmt(L.cloud)} % moln</span>
   </summary>
@@ -386,6 +393,107 @@ async function render(el, force) {
  el.querySelector('#fRefresh').onclick = () => render(el, true);
 }
 
-const api = { render, scoreDay, prepare, seasonFor, dirScore, SEASONS, LIMITS, POINTS, apiUrl };
+/* ---------- Testa dagar i efterhand ---------- */
+const DKEY = 'orskar-days';
+const RATINGS = ['Dålig', 'Medel', 'Bra', 'Mycket bra'];
+const RCOLOR = ['#7d8a97', '#9a7b22', '#6f8a2a', '#2f7d4f'];
+const histCache = new Map();
+const myDays = () => { try { return JSON.parse(localStorage.getItem(DKEY)) || []; } catch { return []; } };
+const saveDays = d => localStorage.setItem(DKEY, JSON.stringify(d.sort((a, b) => b.date.localeCompare(a.date))));
+
+async function getHistory(date) {
+ if (histCache.has(date)) return histCache.get(date);
+ const yesterday = addDays(todayLocal(), -1);
+ const start = addDays(date, -8), end = addDays(date, 3) > yesterday ? yesterday : addDays(date, 3);
+ const get = async archive => {
+  const r = await fetch(apiUrl({ start, end, archive }));
+  if (!r.ok) { let m = ''; try { m = (await r.json()).reason || ''; } catch {} throw new Error(`Open-Meteo svarade ${r.status}${m ? ': ' + m : ''}`); }
+  return prepare(await r.json());
+ };
+ let W = null;
+ if (date >= HISTORY_FROM) { try { W = await get(false); } catch (e) { W = null; } }
+ if (!W || !W.orskar || !has850(W)) {
+  const A = await get(true).catch(e => { if (W) return null; throw e; });
+  if (A && A.orskar) W = A;
+ }
+ histCache.set(date, W);
+ return W;
+}
+
+function testSeason(date, choice) { return choice && choice !== 'auto' ? choice : nearestSeason(date); }
+
+async function renderTest(el, date) {
+ const yesterday = addDays(todayLocal(), -1);
+ const choice = el.dataset.season || 'auto';
+ date = date || el.dataset.date || '';
+ el.dataset.date = date;
+ el.innerHTML = `<div class="fhead">
+   <p class="fsub"><b>Testa dagar i efterhand</b><br>Välj en dag du minns, se vilket betyg appen hade gett och spara ditt eget omdöme.</p>
+  </div>
+  <form class="row" id="tForm" style="margin-bottom:16px">
+   <input type="date" id="tDate" required max="${yesterday}" min="2000-01-01" value="${esc(date)}" aria-label="Datum">
+   <select id="tSeason" aria-label="Säsong">
+    <option value="auto"${choice === 'auto' ? ' selected' : ''}>Säsong efter datum</option>
+    ${Object.entries(SEASONS).map(([k, v]) => `<option value="${k}"${choice === k ? ' selected' : ''}>${esc(v.short)}</option>`).join('')}
+   </select>
+   <button class="btn">Testa</button>
+  </form>
+  <div id="tOut"></div>
+  <div id="tList"></div>`;
+ el.querySelector('#tForm').onsubmit = e => { e.preventDefault(); el.dataset.season = el.querySelector('#tSeason').value; renderTest(el, el.querySelector('#tDate').value); };
+ drawList(el);
+ if (!date) return;
+ const out = el.querySelector('#tOut');
+ if (date > yesterday) { out.innerHTML = '<div class="notice">Välj en dag som har varit. Kommande dagar finns under Prognos.</div>'; return; }
+ out.innerHTML = '<p class="empty"><span class="spin"></span>Hämtar vädret för dagen…</p>';
+ try {
+  const W = await getHistory(date);
+  const key = testSeason(date, choice), S = SEASONS[key];
+  const res = scoreDay(W, date, key);
+  const near = [-3, -2, -1, 1, 2, 3].map(k => addDays(date, k)).filter(d => d <= yesterday && W.orskar && d in W.orskar.start);
+  const saved = myDays().find(d => d.date === date);
+  out.innerHTML =
+   (!seasonFor(date) && choice === 'auto' ? `<div class="notice">Dagen ligger utanför säsongerna. Den räknas med reglerna för <b>${esc(S.name.toLowerCase())}</b>.</div>` : '') +
+   (!has850(W) ? '<div class="notice">För den här dagen saknas vind och temperatur på 1 500 m, så betyget är ungefärligt. Det gäller oftast dagar före 2022.</div>' : '') +
+   `<p class="fsub" style="margin-bottom:8px">Regler: ${esc(S.name)}</p>` +
+   dayCard(date, '', res, { name: longDate(date), open: true, mark: true }) +
+   `<form class="tsave" id="tSave">
+     <b>${saved ? 'Ändra ditt omdöme' : 'Hur var dagen?'}</b>
+     <div class="row">${RATINGS.map((r, i) => `<label class="chip"><input type="radio" name="tr" value="${i}"${saved?.rating === i ? ' checked' : ''} required><span>${r}</span></label>`).join('')}</div>
+     <div class="row"><input type="text" id="tNote" placeholder="Anteckning, t.ex. nedfall av rödhakar" value="${esc(saved?.note || '')}"><button class="btn">Spara dagen</button></div>
+    </form>` +
+   (near.length ? `<h3 class="th">Dagarna runt omkring</h3>` + [...near.filter(d => d < date), date, ...near.filter(d => d > date)].map(d => d === date
+     ? `<div class="tnow">↑ ${esc(longDate(date))}: ${res.score}</div>`
+     : dayCard(d, '', scoreDay(W, d, key), { name: longDate(d) })).join('') : '');
+  out.querySelector('#tSave').onsubmit = e => {
+   e.preventDefault();
+   const rating = +out.querySelector('input[name=tr]:checked').value;
+   const days = myDays().filter(d => d.date !== date);
+   days.push({ date, rating, note: out.querySelector('#tNote').value.trim(), score: res.score, season: key });
+   saveDays(days); drawList(el);
+   e.target.querySelector('b').textContent = 'Sparad! Du kan ändra omdömet när du vill.';
+  };
+ } catch (err) {
+  out.innerHTML = `<div class="notice">Kunde inte hämta vädret: ${esc(err.message || err)}</div>`;
+ }
+}
+
+function drawList(el) {
+ const box = el.querySelector('#tList'), days = myDays();
+ if (!days.length) { box.innerHTML = '<p class="fnote">Dagar du sparar visas här, med ditt omdöme bredvid appens betyg. Det blir underlaget för att justera reglerna.</p>'; return; }
+ const avg = RATINGS.map((r, i) => { const s = days.filter(d => d.rating === i).map(d => d.score); return s.length ? `${r}: ${Math.round(mean(s))} (${s.length} st)` : ''; }).filter(Boolean);
+ box.innerHTML = `<h3 class="th">Mina dagar</h3>
+  <p class="fsub">Appens snittbetyg för dina dagar. ${esc(avg.join(' · '))}</p>
+  <ul class="tlist">${days.map(d => `<li>
+   <button class="tday" data-d="${esc(d.date)}"><b>${esc(longDate(d.date))}</b><small>${esc(SEASONS[d.season]?.short || '')}${d.note ? ' · ' + esc(d.note) : ''}</small></button>
+   <span class="tr" style="background:${RCOLOR[d.rating]}" title="Ditt omdöme">${RATINGS[d.rating]}</span>
+   <span class="fscore sm" style="background:${color(d.score)}" title="Appens betyg">${d.score}</span>
+   <button class="x" data-x="${esc(d.date)}" aria-label="Ta bort ${esc(d.date)}">×</button></li>`).join('')}</ul>
+  <p class="fnote">Mina dagar sparas bara i den här webbläsaren. Betyget är det appen gav när du sparade dagen.</p>`;
+ box.querySelectorAll('[data-d]').forEach(b => b.onclick = () => { renderTest(el, b.dataset.d); window.scrollTo({ top: 0 }); });
+ box.querySelectorAll('[data-x]').forEach(b => b.onclick = () => { saveDays(myDays().filter(d => d.date !== b.dataset.x)); drawList(el); });
+}
+
+const api = { render, renderTest, getHistory, nearestSeason, scoreDay, prepare, seasonFor, dirScore, SEASONS, LIMITS, POINTS, apiUrl };
 if (typeof module !== 'undefined') module.exports = api; else window.Strack = api;
 })();

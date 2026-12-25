@@ -9,3 +9,11 @@ Appen publiceras med GitHub Pages på [zinkz1.github.io/F-gelv-der-rskar](https:
 - **Mitten av augusti–november:** flera dygn i rad med ostlig vind över Finland och Baltikum och bra väder för att lyfta där. Nattregn som slutar på morgonen eller vind som mojnar ger plus. Det ska vara svag vind på Örskär under förmiddagen.
 
 Utanför säsongerna visas reglerna för nästa säsong som förhandsvisning. Säsongen kan också väljas i menyn.
+
+## Testa dagar i efterhand
+
+Under fliken **Testa dagar** väljer du ett datum som har varit. Appen hämtar vädret för dagen och visar vilket betyg den hade gett, och betygen för dagarna runt omkring. Du kan spara dagen med ditt eget omdöme (Dålig, Medel, Bra eller Mycket bra) och en anteckning. Under **Mina dagar** står ditt omdöme bredvid appens betyg, som underlag för att justera reglerna.
+
+- Från 2022 används Open-Meteos arkiv med tidigare prognoser (Historical Forecast API), med samma värden som prognosen.
+- För äldre dagar används ERA5-arkivet. Där saknas vind och temperatur på 1 500 m, så betyget blir ungefärligt.
+- Mina dagar sparas bara i webbläsaren.
