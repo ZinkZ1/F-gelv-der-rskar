@@ -18,8 +18,10 @@ const POINTS = [
  { id: 'sfin', name: 'Södra Finland', lat: 60.30, lon: 24.50, s: ['host'] },
  { id: 'est', name: 'Estland', lat: 59.00, lon: 23.50, s: ['host'] },
  // Lufttryck över Finland: högtryck där ger bra tajgasångardagar (används bara för trycket)
- { id: 'mfin', name: 'Mellersta Finland', lat: 62.40, lon: 25.70, s: ['tryck'] },
- { id: 'kotka', name: 'Kotka', lat: 60.45, lon: 26.95, s: ['tryck'] },
+ // och vinden längre österut, som ger kungsfågelsångare
+ { id: 'mfin', name: 'Mellersta Finland', lat: 62.40, lon: 25.70, s: ['tryck', 'oster'] },
+ { id: 'kotka', name: 'Kotka', lat: 60.45, lon: 26.95, s: ['tryck', 'oster'] },
+ { id: 'spb', name: 'S:t Petersburg', lat: 59.95, lon: 30.30, s: ['oster'] },
  // Vår, mars–april: sydvästlig vind, fåglar via södra Sverige och Danmark
  { id: 'ostg', name: 'Östergötland', lat: 58.50, lon: 16.30, s: ['var1'] },
  { id: 'kalm', name: 'Kalmarsund', lat: 56.70, lon: 16.30, s: ['var1'] },
@@ -49,7 +51,7 @@ const SEASONS = {
  host: {
   name: 'Höst, mitten av augusti–november', short: 'Höst',
   dir: { best: 90, lo: 45, hi: 135 }, dirText: 'nordost–sydost', from: 'Finland och Baltikum',
-  w: { tajga: 30, upstream: 28, depart: 7, trigger: 12, local: 23 },
+  w: { tajga: 40, upstream: 25, depart: 5, trigger: 5, local: 25 },
  },
 };
 const LIMITS = {
@@ -168,6 +170,13 @@ function taigaSeason(date) {
  if (n >= 8 && n <= 42) return { f: 0.6, text: 'Början eller slutet av tajgasäsongen.' };
  return { f: 0.2, text: 'Utanför tajgasäsongen.' };
 }
+// Kungsfågelsångare på Örskär: flest 1–15 oktober, fynd från slutet av september till början av november
+function kfsSeason(date) {
+ const m = +date.slice(5, 7), d = +date.slice(8, 10), n = m === 9 ? d - 30 : m === 10 ? d : m === 11 ? 31 + d : -99;
+ if (n >= 1 && n <= 15) return { f: 1, text: 'Toppsäsong för kungsfågelsångare.' };
+ if (n >= -5 && n <= 36) return { f: 0.7, text: 'Säsong för kungsfågelsångare.' };
+ return { f: 0.2, text: 'Utanför säsongen för kungsfågelsångare.' };
+}
 function scoreHost(W, date) {
  const S = SEASONS.host, up = pointsFor('host'), parts = [], notes = [];
  // 1. Ostlig vind de senaste dygnen
@@ -225,9 +234,17 @@ function scoreHost(W, date) {
  const mornRain = sum(series(W, 'orskar', 'precipitation', date, 6, 12)) ?? 0;
  const calm2 = ws == null ? 0.6 : ws <= 5 ? 1 : clamp(1 - 0.7 * (ws - 5) / 4, 0.3);
  const tjRain = 0.8 * clamp(((upRain ?? 0) - 0.5) / 1.5) * (mornRain < 0.3 ? 1 : 0.3) * calm2 * ts.f;
- const tj = Math.max(tjHigh, tjRain);
- parts.push({ label: 'Tajgaväder', s: tj, w: S.w.tajga,
-  text: pf == null && !upRain ? 'Lufttryck saknas.' : tjRain > tjHigh
+ // Kungsfågelsångare: 30 fynddagar på Örskär 1996–2026 mot alla dagar 25 sep–5 nov. Vind från
+ // nordost–syd (oftast sydost) över Finska viken och Ryssland de två senaste dygnen (57 % av
+ // fynddagarna mot 23 %), lugnt på Örskär på morgonen, mest 1–15 oktober men fynd in i november.
+ const wE = wind(W, pointsFor('oster'), date, -48, 0, '10m');
+ const ks = kfsSeason(date);
+ const kfs = (dirScore(wE?.dir, { best: 120, lo: 45, hi: 180 }) ?? 0) * calm * ks.f;
+ const tj = Math.max(tjHigh, tjRain, kfs);
+ parts.push({ label: 'Östliga sångare', s: tj, w: S.w.tajga,
+  text: kfs >= Math.max(tjHigh, tjRain)
+   ? `Kungsfågelsångarväder: ${compass(wE?.dir)} ${fmt(wE?.speed)} m/s över Finska viken och Ryssland de två senaste dygnen.${ws != null && ws > 5 ? ` För blåsigt på Örskär (${fmt(ws)} m/s).` : ''} ${ks.text}`
+   : pf == null && !upRain ? 'Lufttryck saknas.' : tjRain > tjHigh
    ? `Regn i natt längs sträckvägen (${fmt(upRain, 1)} mm)${mornRain < 0.3 ? ' och uppehåll på Örskär på morgonen' : ' men regn även på Örskär på morgonen'}, kan ge nedfall. ${ts.text}`
    : `Lufttryck över Finland ${fmt(pf)} hPa${hp >= 0.5 ? ' (högtryck)' : ''}${trend != null && trend >= 4 ? `, stigit ${fmt(trend)} hPa på två dygn` : ''}. ` +
      `${ws != null && ws > 5 ? `För blåsigt på Örskär (${fmt(ws)} m/s). ` : ''}${ts.text}` });
