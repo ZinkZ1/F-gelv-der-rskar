@@ -54,4 +54,4 @@ Regeln bygger på 31 dagar med fynd av kungsfågelsångare på Örskär 1996–2
 - **Säsong**: fynd från 27 september till 1 november, två tredjedelar mellan 1 och 15 oktober.
 - Lufttrycket över Finland skilde sig inte från andra dagar, till skillnad från tajgasångaren.
 
-Med regeln får 18 av 31 fynddagar minst 50 i betyg och 10 minst 60, mot 10 respektive 3 innan. Dagarna som missas hade oftast blåst på Örskär, till exempel 1999-10-07–11 med 25 fåglar och 8–9 m/s. Vanliga dagar med minst 60 i betyg blir cirka 4–6 per höst.
+Med regeln får 17 av 31 fynddagar minst 50 i betyg och 10 minst 60, mot 10 respektive 3 innan. Dagarna som missas hade oftast blåst på Örskär, till exempel 1999-10-07–11 med 25 fåglar och 8–9 m/s. Vanliga dagar med minst 60 i betyg blir cirka 4–6 per höst.
