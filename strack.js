@@ -17,6 +17,9 @@ const POINTS = [
  { id: 'skarg', name: 'Skärgårdshavet', lat: 60.20, lon: 21.80, s: ['host'] },
  { id: 'sfin', name: 'Södra Finland', lat: 60.30, lon: 24.50, s: ['host'] },
  { id: 'est', name: 'Estland', lat: 59.00, lon: 23.50, s: ['host'] },
+ // Lufttryck över Finland: högtryck där ger bra tajgasångardagar (används bara för trycket)
+ { id: 'mfin', name: 'Mellersta Finland', lat: 62.40, lon: 25.70, s: ['tryck'] },
+ { id: 'kotka', name: 'Kotka', lat: 60.45, lon: 26.95, s: ['tryck'] },
  // Vår, mars–april: sydvästlig vind, fåglar via södra Sverige och Danmark
  { id: 'ostg', name: 'Östergötland', lat: 58.50, lon: 16.30, s: ['var1'] },
  { id: 'kalm', name: 'Kalmarsund', lat: 56.70, lon: 16.30, s: ['var1'] },
@@ -46,7 +49,7 @@ const SEASONS = {
  host: {
   name: 'Höst, mitten av augusti–november', short: 'Höst',
   dir: { best: 90, lo: 45, hi: 135 }, dirText: 'nordost–sydost', from: 'Finland och Baltikum',
-  w: { upstream: 40, depart: 10, trigger: 20, local: 30 },
+  w: { tajga: 30, upstream: 28, depart: 7, trigger: 12, local: 23 },
  },
 };
 const LIMITS = {
@@ -81,7 +84,7 @@ function dirScore(dir, r) {
 const addDays = (date, n) => { const d = new Date(date + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 
 /* ---------- Data ---------- */
-const HOURLY = ['temperature_2m', 'precipitation', 'cloud_cover', 'cloud_cover_low', 'visibility', 'weather_code',
+const HOURLY = ['temperature_2m', 'precipitation', 'cloud_cover', 'cloud_cover_low', 'visibility', 'weather_code', 'pressure_msl',
  'wind_speed_10m', 'wind_direction_10m', 'wind_speed_850hPa', 'wind_direction_850hPa', 'temperature_850hPa'];
 
 const HOURLY_ARCHIVE = HOURLY.filter(v => !v.includes('hPa') && v !== 'visibility');
@@ -158,6 +161,13 @@ function eastness(W, ids, date, h0, h1, r) {
  return mean(vals);
 }
 
+// Tajgasångare på Örskär: flest från mitten av september till början av oktober
+function taigaSeason(date) {
+ const m = +date.slice(5, 7), d = +date.slice(8, 10), n = m === 9 ? d : m === 10 ? 30 + d : m === 8 ? d - 31 : 99;
+ if (n >= 15 && n <= 35) return { f: 1, text: 'Toppsäsong för tajgasångare.' };
+ if (n >= 8 && n <= 42) return { f: 0.6, text: 'Början eller slutet av tajgasäsongen.' };
+ return { f: 0.2, text: 'Utanför tajgasäsongen.' };
+}
 function scoreHost(W, date) {
  const S = SEASONS.host, up = pointsFor('host'), parts = [], notes = [];
  // 1. Ostlig vind de senaste dygnen
@@ -197,8 +207,33 @@ function scoreHost(W, date) {
  parts.push({ label: 'Förmiddag på Örskär', s: ls, w: S.w.local,
   text: `${compass(L.wind?.dir)} ${fmt(ws)} m/s kl 6–12${rainLate > 1 ? `, ${fmt(rainLate, 1)} mm regn under förmiddagen` : ''}.` });
 
+ // 5. Tajgaväder. Analys av 14 dagar med många tajgasångare på Örskär 2011–2024 jämfört med
+ //    alla andra dagar 1 sep–20 okt: högtryck över Finland (ca 1021 hPa mot 1014 normalt) eller ett
+ //    högtryck som byggts upp snabbt efter en front, lugnt på Örskär på morgonen, och sista halvan
+ //    av september till början av oktober. Bara hälften av dagarna hade ostlig vind.
+ const pf = mean(['sfin', 'mfin', 'kotka'].map(id => mean(series(W, id, 'pressure_msl', date, -12, 12))));
+ const p0 = mean(series(W, 'orskar', 'pressure_msl', date, 0, 12)), pm = mean(series(W, 'orskar', 'pressure_msl', date, -48, -36));
+ const trend = p0 != null && pm != null ? p0 - pm : null;
+ const hp = pf == null ? 0 : clamp((pf - 1013) / 10), rise = trend == null ? 0 : clamp((trend - 4) / 10);
+ const calm = ws == null ? 0.5 : clamp(1 - (ws - 5) / 3);
+ const ts = taigaSeason(date);
+ const tjHigh = Math.max(hp, rise) * calm * ts.f;
+ // Andra typen (3 av 14 dagar): regn under natten längs sträckvägen och uppehåll på Örskär på
+ // morgonen, så att fåglar som flyger över havet går ner på ön. Bara 8 % av andra höstdagar
+ // ser ut så. Färre dagar att bygga på, så den ger som mest 80 % av delbetyget.
+ const upRain = mean(up.map(id => sum(series(W, id, 'precipitation', date, -6, 6))));
+ const mornRain = sum(series(W, 'orskar', 'precipitation', date, 6, 12)) ?? 0;
+ const calm2 = ws == null ? 0.6 : ws <= 5 ? 1 : clamp(1 - 0.7 * (ws - 5) / 4, 0.3);
+ const tjRain = 0.8 * clamp(((upRain ?? 0) - 0.5) / 1.5) * (mornRain < 0.3 ? 1 : 0.3) * calm2 * ts.f;
+ const tj = Math.max(tjHigh, tjRain);
+ parts.push({ label: 'Tajgaväder', s: tj, w: S.w.tajga,
+  text: pf == null && !upRain ? 'Lufttryck saknas.' : tjRain > tjHigh
+   ? `Regn i natt längs sträckvägen (${fmt(upRain, 1)} mm)${mornRain < 0.3 ? ' och uppehåll på Örskär på morgonen' : ' men regn även på Örskär på morgonen'}, kan ge nedfall. ${ts.text}`
+   : `Lufttryck över Finland ${fmt(pf)} hPa${hp >= 0.5 ? ' (högtryck)' : ''}${trend != null && trend >= 4 ? `, stigit ${fmt(trend)} hPa på två dygn` : ''}. ` +
+     `${ws != null && ws > 5 ? `För blåsigt på Örskär (${fmt(ws)} m/s). ` : ''}${ts.text}` });
+
  let adj = 0, capAt = 100;
- if (upS < 0.3) { capAt = 45; notes.push({ neg: true, text: `Ingen ostlig vind från ${S.from} att tala om.` }); }
+ if (upS < 0.3 && tj < 0.5) { capAt = 45; notes.push({ neg: true, text: `Ingen ostlig vind från ${S.from} att tala om.` }); }
  if (L.fog >= 3) { adj -= 8; notes.push({ neg: true, text: 'Risk för dimma på morgonen. Den kan ge nedfall men försämrar sikten.' }); }
  return finish(parts, adj, capAt, notes, L);
 }
@@ -309,8 +344,8 @@ function scoreRules(W, date, key) { return key === 'host' ? scoreHost(W, date) :
  * de sparade dagarna från samma säsong. Liknar det dina bra dagar höjs betyget, liknar det dina dåliga
  * sänks det. Som mest flyttas betyget halvvägs mot ditt omdöme.
  */
-const FV = 1;                                  // version av fingeravtrycket
-const FW = [2, 2, 2, 2, 1, 1, 6, 4, 1, 1, 1, 1.5, 1, 0.5]; // vikt per egenskap
+const FV = 2;                                  // version av fingeravtrycket
+const FW = [2, 2, 2, 2, 1, 1, 6, 4, 1, 1, 1, 1.5, 1, 0.5, 4, 2]; // vikt per egenskap
 const LEARN = { sigma: 0.9, maxShare: 0.5, k: 5, target: [5, 35, 70, 100] };
 
 function features(W, date, key) {
@@ -325,6 +360,10 @@ function features(W, date, key) {
  const f = [...uv(w3), ...uv(wN), ...uv(wO), (wM?.speed ?? 5) / 15,
   lg(sum(series(W, 'orskar', 'precipitation', date, 0, 6))), lg(sum(series(W, 'orskar', 'precipitation', date, 6, 14))),
   (dayCloud(W, all, date) ?? 50) / 100, clear / 3, clamp((wr.rise ?? 0) / 6, -1, 1), fog(W, date) / 7, lg(upRain)];
+ // Lufttryck över Finland och hur mycket det stigit på två dygn
+ const pf = mean(['sfin', 'mfin', 'kotka'].map(id => mean(series(W, id, 'pressure_msl', date, -12, 12))));
+ const p0 = mean(series(W, 'orskar', 'pressure_msl', date, 0, 12)), pm = mean(series(W, 'orskar', 'pressure_msl', date, -48, -36));
+ f.push(pf == null ? 0 : clamp((pf - 1013) / 15, -1.5, 1.5), p0 == null || pm == null ? 0 : clamp((p0 - pm) / 15, -1.5, 1.5));
  return f.map(x => Math.round(x * 1000) / 1000);
 }
 function similarity(a, b) {
