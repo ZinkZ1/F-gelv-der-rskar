@@ -50,7 +50,7 @@ const SEASONS = {
  },
  host: {
   name: 'Höst, mitten av augusti–november', short: 'Höst',
-  dir: { best: 90, lo: 45, hi: 135 }, dirText: 'nordost–sydost', from: 'Finland och Baltikum',
+  dir: { best: 100, lo: 45, hi: 160 }, dirText: 'nordost–sydost', from: 'Finland och Baltikum',
   w: { tajga: 40, upstream: 25, depart: 5, trigger: 5, local: 25 },
  },
 };

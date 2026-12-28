@@ -55,3 +55,14 @@ Regeln bygger på 31 dagar med fynd av kungsfågelsångare på Örskär 1996–2
 - Lufttrycket över Finland skilde sig inte från andra dagar, till skillnad från tajgasångaren.
 
 Med regeln får 17 av 31 fynddagar minst 50 i betyg och 10 minst 60, mot 10 respektive 3 innan. Dagarna som missas hade oftast blåst på Örskär, till exempel 1999-10-07–11 med 25 fåglar och 8–9 m/s. Vanliga dagar med minst 60 i betyg blir cirka 4–6 per höst.
+
+### Andra östliga rariteter
+
+Sex dagar med rariteter på Örskär (Artportalen) jämfördes med reglerna: 2000-10-06 (brunsångare), 2007-10-06 (sibirisk piplärka, kungsfågelsångare), 2016-10-12 (sibirisk järnsparv, brunsångare, mindre flugsnappare), 2017-09-30 (sibiriska piplärkor, tajgasångare), 2024-09-23 (brunsångare, tajgasångare) och 2025-10-25 (sibirisk piplärka, kungsfågelsångare).
+
+- Alla sex dagarna var lugna på Örskär på morgonen (1,7–4,6 m/s), och ingen hade västlig vind uppströms natten innan. Vinden kom från nordnordost, ost, sydost eller syd.
+- Fem av sex hade inget regn på Örskär under natten.
+- Tre av dagarna var redan med som tajgasångar- eller kungsfågelsångardagar, så rariteterna verkar komma med samma väder.
+- 2016-10-12 användes inte när reglerna togs fram, men fick ändå 75–81 i betyg.
+
+Efter jämförelsen räknar regeln för ostlig vind uppströms nu nordost till sydsydost (45–160°, bäst 100°) i stället för nordost till sydost (45–135°). Dagarna får nu 51–92 i betyg.
